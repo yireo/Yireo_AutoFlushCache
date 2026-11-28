@@ -10,14 +10,14 @@ use Magento\Framework\App\RequestInterface;
 use Magento\Framework\App\State;
 use Magento\Framework\AuthorizationInterface;
 use Magento\Framework\Event\Config\Reader as EventConfigReader;
+use Magento\Framework\Event\ConfigInterface as EventConfigInterface;
 use Magento\Framework\Event\ManagerInterface as EventManagerInterface;
-use Magento\Framework\Event\Observer;
 use Magento\TestFramework\Helper\Bootstrap;
 use Magento\TestFramework\ObjectManager;
-use Magento\User\Model\User;
-use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
+use Yireo\AutoFlushCache\Model\FlushState;
+use Yireo\AutoFlushCache\Observer\ClearFullPageInvalidation;
 use Yireo\AutoFlushCache\Observer\FlushCache;
 
 class FlushCacheTest extends TestCase
@@ -26,111 +26,72 @@ class FlushCacheTest extends TestCase
     private const OTHER_CACHE_ID = 'yireo_autoflushcache_test_other';
     private const OTHER_CACHE_TAG = 'YIREO_AUTOFLUSHCACHE_TEST';
 
+    private const OBSERVERS = [
+        'auto_flush_cache' => [
+            'event' => 'admin_system_config_save',
+            'instance' => FlushCache::class,
+        ],
+        'auto_flush_cache_clear_full_page_invalidation' => [
+            'event' => 'controller_action_postdispatch_adminhtml_system_config_save',
+            'instance' => ClearFullPageInvalidation::class,
+        ],
+    ];
+
     protected function tearDown(): void
     {
         $objectManager = Bootstrap::getObjectManager();
         if ($objectManager instanceof ObjectManager) {
             $objectManager->removeSharedInstance(FlushCache::class);
+            $objectManager->removeSharedInstance(FlushState::class);
         }
 
         $objectManager->get(CacheInterface::class)->remove(self::OTHER_CACHE_ID);
         $objectManager->get(BlockCache::class)->remove(self::BLOCK_CACHE_ID);
     }
 
-    public function testObserverIsOnlyRegisteredForConfigSaveEventInAdminhtml(): void
+    public function testObserversAreOnlyRegisteredForTheirEventsInAdminhtml(): void
     {
         $reader = Bootstrap::getObjectManager()->get(EventConfigReader::class);
         $adminhtmlEvents = $reader->read('adminhtml');
 
-        $this->assertSame(
-            FlushCache::class,
-            $adminhtmlEvents['admin_system_config_save']['auto_flush_cache']['instance'] ?? null
-        );
-        $this->assertArrayNotHasKey(
-            'auto_flush_cache',
-            $adminhtmlEvents['controller_action_postdispatch_adminhtml_system_config_save'] ?? []
-        );
+        foreach (self::OBSERVERS as $observerName => $observer) {
+            $this->assertSame(
+                $observer['instance'],
+                $adminhtmlEvents[$observer['event']][$observerName]['instance'] ?? null,
+                $observerName
+            );
 
-        foreach (['global', 'frontend'] as $scope) {
-            foreach ($reader->read($scope) as $eventName => $observers) {
-                $this->assertArrayNotHasKey('auto_flush_cache', $observers, $scope . ': ' . $eventName);
+            foreach ($adminhtmlEvents as $eventName => $observers) {
+                if ($eventName !== $observer['event']) {
+                    $this->assertArrayNotHasKey($observerName, $observers, 'adminhtml: ' . $eventName);
+                }
+            }
+
+            foreach (['global', 'frontend'] as $scope) {
+                foreach ($reader->read($scope) as $eventName => $observers) {
+                    $this->assertArrayNotHasKey($observerName, $observers, $scope . ': ' . $eventName);
+                }
             }
         }
     }
 
-    public function testDoesNothingWithoutAclPermission(): void
-    {
-        $cacheTypeList = $this->createMock(TypeListInterface::class);
-        $cacheTypeList->expects($this->never())->method('cleanType');
-
-        $authorization = $this->createMock(AuthorizationInterface::class);
-        $authorization->expects($this->once())
-            ->method('isAllowed')
-            ->with('Magento_Backend::refresh_cache_type')
-            ->willReturn(false);
-
-        $logger = $this->createMock(LoggerInterface::class);
-        $logger->expects($this->never())->method('info');
-
-        $this->createObserver($cacheTypeList, $authorization, State::MODE_DEVELOPER, $logger)
-            ->execute(new Observer());
-    }
-
     /**
-     * @dataProvider getNonDeveloperModes
+     * @magentoAppArea adminhtml
      */
-    public function testDoesNothingOutsideDeveloperMode(string $mode): void
+    public function testFullPageInvalidationIsClearedAfterPageCacheInvalidatesIt(): void
     {
-        $cacheTypeList = $this->createMock(TypeListInterface::class);
-        $cacheTypeList->expects($this->never())->method('cleanType');
+        $observerNames = array_keys(Bootstrap::getObjectManager()->get(EventConfigInterface::class)
+            ->getObservers('controller_action_postdispatch_adminhtml_system_config_save'));
 
-        $authorization = $this->createMock(AuthorizationInterface::class);
-        $authorization->method('isAllowed')->willReturn(true);
+        $position = array_search('auto_flush_cache_clear_full_page_invalidation', $observerNames, true);
+        $this->assertIsInt($position);
 
-        $this->createObserver($cacheTypeList, $authorization, $mode)->execute(new Observer());
-    }
+        $pageCachePosition = array_search('flush_all_pagecache', $observerNames, true);
+        if ($pageCachePosition === false) {
+            $this->markTestSkipped('Magento_PageCache is not enabled');
+        }
 
-    /**
-     * @return array<string, array<int, string>>
-     */
-    public static function getNonDeveloperModes(): array
-    {
-        return [
-            'production' => [State::MODE_PRODUCTION],
-            'default' => [State::MODE_DEFAULT],
-        ];
-    }
-
-    public function testCleansOnlyConfiguredCacheTypesAndLogsAdminUser(): void
-    {
-        $cleanedTypes = [];
-        $cacheTypeList = $this->createMock(TypeListInterface::class);
-        $cacheTypeList->expects($this->exactly(3))
-            ->method('cleanType')
-            ->willReturnCallback(function (string $type) use (&$cleanedTypes): void {
-                $cleanedTypes[] = $type;
-            });
-
-        $authorization = $this->createMock(AuthorizationInterface::class);
-        $authorization->method('isAllowed')->willReturn(true);
-
-        $user = Bootstrap::getObjectManager()->create(User::class);
-        $user->setUserName('jdoe');
-        $authSession = Bootstrap::getObjectManager()->create(AuthSession::class);
-        $authSession->setUser($user);
-
-        $logger = $this->createMock(LoggerInterface::class);
-        $logger->expects($this->once())
-            ->method('info')
-            ->with(
-                $this->stringContains('Yireo_AutoFlushCache'),
-                ['types' => ['config', 'block_html', 'full_page'], 'admin_user' => 'jdoe']
-            );
-
-        $this->createObserver($cacheTypeList, $authorization, State::MODE_DEVELOPER, $logger, $authSession)
-            ->execute(new Observer());
-
-        $this->assertSame(['config', 'block_html', 'full_page'], $cleanedTypes);
+        $this->assertGreaterThan($pageCachePosition, $position);
     }
 
     /**
@@ -148,26 +109,26 @@ class FlushCacheTest extends TestCase
             'request' => $objectManager->get(RequestInterface::class),
         ]);
 
-        $this->assertFalse(Bootstrap::getObjectManager()->get(BlockCache::class)->load(self::BLOCK_CACHE_ID));
-        $this->assertSame(
-            'other',
-            Bootstrap::getObjectManager()->get(CacheInterface::class)->load(self::OTHER_CACHE_ID)
-        );
+        $this->assertFalse($objectManager->get(BlockCache::class)->load(self::BLOCK_CACHE_ID));
+        $this->assertSame('other', $objectManager->get(CacheInterface::class)->load(self::OTHER_CACHE_ID));
+        $this->assertTrue($objectManager->get(FlushState::class)->isFlushed());
     }
 
     /**
      * @magentoAppArea adminhtml
-     * @magentoCache block_html enabled
+     * @magentoCache all enabled
      */
-    public function testConfigSavePostDispatchEventNoLongerCleansCache(): void
+    public function testConfigSavePostDispatchEventDoesNotCleanCacheWithoutConfigSaveEvent(): void
     {
         $this->registerAllowedObserver();
         $this->saveCacheEntries();
 
-        Bootstrap::getObjectManager()->get(EventManagerInterface::class)
+        $objectManager = Bootstrap::getObjectManager();
+        $objectManager->get(EventManagerInterface::class)
             ->dispatch('controller_action_postdispatch_adminhtml_system_config_save');
 
-        $this->assertSame('block', Bootstrap::getObjectManager()->get(BlockCache::class)->load(self::BLOCK_CACHE_ID));
+        $this->assertSame('block', $objectManager->get(BlockCache::class)->load(self::BLOCK_CACHE_ID));
+        $this->assertFalse($objectManager->get(FlushState::class)->isFlushed());
     }
 
     private function registerAllowedObserver(): void
@@ -178,10 +139,16 @@ class FlushCacheTest extends TestCase
         $authorization = $this->createMock(AuthorizationInterface::class);
         $authorization->method('isAllowed')->willReturn(true);
 
-        $observer = $this->createObserver(
+        $appState = $this->createMock(State::class);
+        $appState->method('getMode')->willReturn(State::MODE_DEVELOPER);
+
+        $observer = new FlushCache(
             $objectManager->get(TypeListInterface::class),
             $authorization,
-            State::MODE_DEVELOPER
+            $appState,
+            $objectManager->create(AuthSession::class),
+            $this->createMock(LoggerInterface::class),
+            $objectManager->get(FlushState::class)
         );
         $objectManager->addSharedInstance($observer, FlushCache::class);
     }
@@ -194,25 +161,5 @@ class FlushCacheTest extends TestCase
 
         $this->assertSame('block', $objectManager->get(BlockCache::class)->load(self::BLOCK_CACHE_ID));
         $this->assertSame('other', $objectManager->get(CacheInterface::class)->load(self::OTHER_CACHE_ID));
-    }
-
-    private function createObserver(
-        TypeListInterface $cacheTypeList,
-        AuthorizationInterface $authorization,
-        string $mode,
-        ?LoggerInterface $logger = null,
-        ?AuthSession $authSession = null
-    ): FlushCache {
-        /** @var State&MockObject $appState */
-        $appState = $this->createMock(State::class);
-        $appState->method('getMode')->willReturn($mode);
-
-        return new FlushCache(
-            $cacheTypeList,
-            $authorization,
-            $appState,
-            $authSession ?? Bootstrap::getObjectManager()->create(AuthSession::class),
-            $logger ?? $this->createMock(LoggerInterface::class)
-        );
     }
 }

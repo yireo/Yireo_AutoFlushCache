@@ -3,4 +3,7 @@
     <event name="admin_system_config_save">
         <observer name="auto_flush_cache" instance="Yireo\AutoFlushCache\Observer\FlushCache"/>
     </event>
+    <event name="controller_action_postdispatch_adminhtml_system_config_save">
+        <observer name="auto_flush_cache_clear_full_page_invalidation" instance="Yireo\AutoFlushCache\Observer\ClearFullPageInvalidation"/>
+    </event>
 </config>

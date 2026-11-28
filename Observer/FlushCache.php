@@ -9,6 +9,7 @@ use Magento\Framework\AuthorizationInterface;
 use Magento\Framework\Event\Observer;
 use Magento\Framework\Event\ObserverInterface;
 use Psr\Log\LoggerInterface;
+use Yireo\AutoFlushCache\Model\FlushState;
 
 class FlushCache implements ObserverInterface
 {
@@ -20,19 +21,22 @@ class FlushCache implements ObserverInterface
     private State $appState;
     private AuthSession $authSession;
     private LoggerInterface $logger;
+    private FlushState $flushState;
 
     public function __construct(
         TypeListInterface $cacheTypeList,
         AuthorizationInterface $authorization,
         State $appState,
         AuthSession $authSession,
-        LoggerInterface $logger
+        LoggerInterface $logger,
+        FlushState $flushState
     ) {
         $this->cacheTypeList = $cacheTypeList;
         $this->authorization = $authorization;
         $this->appState = $appState;
         $this->authSession = $authSession;
         $this->logger = $logger;
+        $this->flushState = $flushState;
     }
 
     public function execute(Observer $observer): void
@@ -48,6 +52,8 @@ class FlushCache implements ObserverInterface
         foreach (self::CACHE_TYPES as $type) {
             $this->cacheTypeList->cleanType($type);
         }
+
+        $this->flushState->markAsFlushed();
 
         $user = $this->authSession->getUser();
         $this->logger->info('Yireo_AutoFlushCache: Cleaned cache types after saving the configuration', [

@@ -49,6 +49,13 @@ Other cache entries are left alone: The entire cache storage is not
 flushed. Every refresh is logged (including the admin username) to the
 system log.
 
+`Magento_PageCache` marks the `full_page` cache as invalidated once the
+save request is finished (event
+`controller_action_postdispatch_adminhtml_system_config_save`). When the
+cache types were refreshed during that request, this module refreshes
+`full_page` once more, so that the backend does not show the
+"One or more of the Cache Types are invalidated" notice.
+
 ## Current status
 
 <!-- badges.test.start -->
