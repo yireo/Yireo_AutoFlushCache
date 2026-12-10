@@ -6,6 +6,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.4] - 10 December 2026
+### Fixed
+- The "invalidated cache" notice for the full page cache kept showing in the backend after saving the configuration, because Magento invalidated the full page cache again after it was automatically refreshed
+
 ## [2.0.3] - 25 November 2026
 ### Added
 - Log the admin user that triggered the automatic cache refresh
