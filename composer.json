@@ -16,6 +16,7 @@
         "psr/log": "^2.0 || ^3.0"
     },
     "require-dev": {
+        "loki/magento2-functional-tests": "@dev",
         "magento/module-user": "^101.2",
         "phpunit/phpunit": "^9.6 || ^10.5",
         "yireo/magento2-integration-test-helper": "~0.0"
